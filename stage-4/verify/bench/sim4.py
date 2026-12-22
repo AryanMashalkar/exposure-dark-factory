@@ -1,4 +1,6 @@
-"""Independent stage-3 quarter simulator + planner benchmark (verifier-owned; imports only vlib/vorder from verify/).
+"""Independent stage-4 quarter simulator (extends the stage-3 one with failed upgrades, severity amendments, withdrawals,
+late exploit flags with since, and acceptances)
+Independent stage-3 quarter simulator + planner benchmark (verifier-owned; imports only vlib/vorder from verify/).
 Usage: TARGET=host:port python3 sim3.py [--seeds N] [--days D]
 Loss = sum over days of weight (spec 11) of exposures holding after that day's plan is carried out.
 Policies: spec starting policy (baseline: single upgrades, then fewest-upgrade bundle) vs a rule-4-COMPLIANT
@@ -12,6 +14,15 @@ import vorder as vo
 
 ECOS = ["plain", "wren", "heron", "crane"]
 MAXSET = 3
+
+
+def amend(aid, day, ranges, sev):
+    b = {"day": day}
+    if ranges is not None:
+        b["ranges"] = ranges
+    if sev is not None:
+        b["severity"] = sev
+    return post("/advisories/%s/amendments" % aid, b, FEED)
 
 
 def vtext(eco, n):
@@ -45,6 +56,7 @@ class Model:
         self.frozen = {}
         self.adv = {}
         self.exp = {}
+        self.acc = []        # (deployment, advisory, from, until)
 
     def holds(self, a, v):
         adv = self.adv[a]
@@ -54,13 +66,18 @@ class Model:
         run = self.deps[d]["run"]
         for a, adv in self.adv.items():
             k = (d, a)
-            h = (adv["eco"], adv["package"]) in run and self.holds(a, run[(adv["eco"], adv["package"])])
+            h = (not adv.get("wd")) and (adv["eco"], adv["package"]) in run and self.holds(a, run[(adv["eco"], adv["package"])])
             if h and k not in self.exp:
                 self.exp[k] = day
             elif not h and k in self.exp:
                 del self.exp[k]
 
+    def accepted(self, d, a, day):
+        return any(x == d and y == a and f <= day <= u for (x, y, f, u) in self.acc)
+
     def weight(self, d, a, day):
+        if self.accepted(d, a, day):
+            return 0
         adv = self.adv[a]
         w = self.deps[d]["crit"] * adv["severity"]
         if adv["exploited_day"] is not None and adv["exploited_day"] <= day:
@@ -145,7 +162,7 @@ class Model:
 def ranked_exposures(m, day):
     c = []
     for (d, a) in m.exp:
-        if m.eligible(d, day):
+        if m.eligible(d, day) and not m.accepted(d, a, day):
             c.append((-m.weight(d, a, day), d, a))
     c.sort()
     return c
@@ -288,6 +305,13 @@ def gen_world(seed, ndeps, napps, nlibs, nadv, days, slots_rng):
     for i in range(nadv):
         d = r.randint(0, days - 1)
         ev[d].append(("adv", "A%04d" % i, r.choice(libs + libs + apps), r.random(), r.choice([10, 30, 45, 60, 75, 85, 95, 100]), r.randint(0, 5) == 0 and r.randint(d, days - 1)))
+    ra = random.Random(seed + 99)
+    for _ in range(nadv // 3):
+        ev[ra.randint(1, days - 1)].append(("amendsev", "A%04d" % ra.randrange(nadv), ra.choice([5, 35, 45, 75, 95])))
+    for i in range(max(1, nadv // 25)):
+        ev[ra.randint(1, days - 1)].append(("wd", "A%04d" % ra.randrange(nadv)))
+    for _ in range(max(3, nadv // 4)):
+        ev[ra.randint(1, days - 1)].append(("acc", "D%03d" % ra.randrange(ndeps), "A%04d" % ra.randrange(nadv), ra.randint(0, 20)))
     return deps, libs, apps, ev, r.randint(*slots_rng), random.Random(seed + 1)
 
 
@@ -348,7 +372,7 @@ def run(seed, size, days, mode, svc):
                 if intro and fixed and vo.cmp(p[0], intro, fixed) >= 0:
                     intro = None
                 ranges = [{"introduced": intro, "fixed": fixed}]
-                m.adv[a] = {"eco": p[0], "package": p[1], "ranges": ranges, "severity": sev, "exploited_day": None}
+                m.adv[a] = {"eco": p[0], "package": p[1], "ranges": ranges, "severity": sev, "exploited_day": None, "wd": False, "pub": day}
                 if svc:
                     assert advisory(a, p[1], ranges, sev, 5, day, p[0])[0] == 201
                 for d in m.deps:
@@ -358,12 +382,37 @@ def run(seed, size, days, mode, svc):
                         ev[max(ex, day)].append(("exp", a))
                     else:
                         queue.append(("exp", a))
+        for e in queue:
+            if e[0] == "amendsev":
+                a = e[1]
+                if a in m.adv and not m.adv[a]["wd"]:
+                    m.adv[a]["severity"] = e[2]
+                    if svc:
+                        assert amend(a, day, None, e[2])[0] == 200
+            elif e[0] == "wd":
+                a = e[1]
+                if a in m.adv and not m.adv[a]["wd"]:
+                    m.adv[a]["wd"] = True
+                    for d in m.deps:
+                        m.recompute(d, day)
+                    if svc:
+                        assert post("/advisories/%s/withdrawal" % a, {"day": day}, FEED)[0] == 200
+            elif e[0] == "acc":
+                _, d, a, span = e
+                ok = a in m.adv and (d, a) in m.exp and not m.adv[a]["wd"]
+                if ok:
+                    m.acc.append((d, a, day, day + span))
+                if svc:
+                    s_, j_ = post("/acceptances", {"deployment_id": d, "advisory_id": a, "until": day + span, "day": day}, OPS)
+                    if s_ != (201 if ok else 409):
+                        errors += 1000
         for e in [x for x in ev[day] if x[0] == "exp"] + [x for x in queue if x[0] == "exp" and x not in ev[day]]:
             a = e[1]
-            if a in m.adv and m.adv[a]["exploited_day"] is None:
-                m.adv[a]["exploited_day"] = day
+            if a in m.adv and m.adv[a]["exploited_day"] is None and not m.adv[a]["wd"]:
+                since = max(m.adv[a]["pub"], day - zlib.crc32(a.encode()) % 7) if zlib.crc32(a.encode()) % 2 else day
+                m.adv[a]["exploited_day"] = since
                 if svc:
-                    assert post("/advisories/%s/exploited" % a, {"day": day}, FEED)[0] == 200
+                    assert post("/advisories/%s/exploited" % a, {"day": day, "since": since}, FEED)[0] == 200
         if day == 0:
             for d in list(m.deps):
                 ps = r.sample(pk, min(len(pk), r.randint(2, 5)))
@@ -386,6 +435,8 @@ def run(seed, size, days, mode, svc):
             errors += oracle(m, day, slots, [{"deployment_id": k[0], "ecosystem": k[1], "package": k[2], "version": v} for k, v in plan.items()], maxset)
         touched = set()
         for (d, eco, p), v in plan.items():
+            if zlib.crc32(("%d:%s:%d" % (seed, d, day)).encode()) % 100 < 20:     # the team fails to carry out this deployment's upgrades today
+                continue
             m.deps[d]["run"][(eco, p)] = v
             touched.add(d)
         for d in sorted(touched):
@@ -411,7 +462,7 @@ def main():
     rows, allerr, lats = [], 0, []
     for i in range(nseeds):
         size = SIZES[i % len(SIZES)]
-        seed = 3000 + i
+        seed = 4000 + i
         t0 = time.time()
         lb, eb, _ = run(seed, size, days, "baseline", False)
         la, ea, _ = run(seed, size, days, "alt", False)
