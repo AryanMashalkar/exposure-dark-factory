@@ -144,8 +144,6 @@ def plan_alt(m, day, slots):
             if (d, eco, p) in ups:
                 continue
             for v, net in opts.items():
-                if net <= 0:
-                    continue
                 g = (d, eco, p, v) if eco == "plain" else (eco, p, canon_key(eco, v))
                 gv.setdefault(g, [0, []])
                 gv[g][0] += net
@@ -292,6 +290,8 @@ def run(seed, size, days, mode, svc):
             plan = plan_baseline(m, day, slots)
         else:
             plan = plan_alt(m, day, slots)
+        if not svc:
+            errors += oracle(m, day, slots, [{"deployment_id": k[0], "ecosystem": k[1], "package": k[2], "version": v} for k, v in plan.items()])
         touched = set()
         for (d, eco, p), v in plan.items():
             m.deps[d]["run"][(eco, p)] = v
@@ -319,8 +319,9 @@ def main():
         size = SIZES[i % len(SIZES)]
         seed = 2000 + i
         t0 = time.time()
-        lb, _, _ = run(seed, size, days, "baseline", False)
-        la, _, _ = run(seed, size, days, "alt", False)
+        lb, eb, _ = run(seed, size, days, "baseline", False)
+        la, ea, _ = run(seed, size, days, "alt", False)
+        print("   policy oracle errors: baseline=%d alt=%d" % (eb, ea))
         ls, e, lat = run(seed, size, days, "svc", True)
         allerr += e
         lats += lat

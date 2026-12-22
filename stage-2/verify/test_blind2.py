@@ -691,6 +691,32 @@ def t2_import_stage1():
     eq(after, before)
 
 
+def t2_export_roundtrip():
+    "REQ-021 export/import of a stage-2 service (ecosystems, yanks, freezes)"
+    reset()
+    for e, v in [("heron", "1.0"), ("heron", "2.0"), ("wren", "1.0.0-rc.1"), ("crane", "1.0")]:
+        eq(release("lib", v, 0, e)[0], 201)
+    eq(advisory("A1", "lib", [rng(None, "2.0")], 90, 1, 1, "heron")[0], 201)
+    eq(scan("d1", [("heron", "lib", "1.0.0"), ("wren", "lib", "1.0.0-rc.1")], 2)[0], 200)
+    ky, kf, kp = key(), key(), key()
+    ry = call("POST", "/yanks", {"package": "lib", "version": "1.0.0-rc.1", "ecosystem": "wren", "day": 3}, FEED, ky)
+    rf = call("POST", "/freezes", {"deployment_id": "d1", "from": 14, "until": 15, "day": 3}, OPS, kf)
+    rp = call("POST", "/plans", {"day": 7, "slots": 2}, OPS, kp)
+    eq((ry[0], rf[0], rp[0]), (200, 201, 201))
+    s0 = (exp_list(), summary(), get("/deployments/d1", OPS)[1])
+    s, doc = call("GET", "/_test/export", norm=False)
+    eq(s, 200)
+    reset()
+    eq(call("POST", "/_test/import", doc, timeout=15, norm=False)[0], 204)
+    eq((exp_list(), summary(), get("/deployments/d1", OPS)[1]), s0)
+    eq(call("POST", "/yanks", {"package": "lib", "version": "1.0.0-rc.1", "ecosystem": "wren", "day": 3}, FEED, ky), ry)
+    eq(call("POST", "/freezes", {"deployment_id": "d1", "from": 14, "until": 15, "day": 3}, OPS, kf), rf)
+    eq(call("POST", "/plans", {"day": 7, "slots": 2}, OPS, kp), rp)
+    err(yank("lib", "1.0.0-rc.1", 8, "wren"), 409, "already_yanked")
+    eq(post("/plans", {"day": 14, "slots": 2}, OPS)[1]["plan"]["upgrades"], [])      # freeze survived import
+    eq(call("POST", "/_test/import", None, raw="{broken", norm=False)[0], 422)
+
+
 # ====================================================== concurrency, persistence
 def pct(a, p):
     a = sorted(a)
@@ -800,7 +826,7 @@ def t2_persistence():
 
 
 ORDER = ["t2_ecosystem_shapes", "t2_ecosystem_independence", "t2_version_grammar", "t2_orderings", "t2_equivalence", "t2_plan_shared_slots",
-         "t2_plan_random_oracle", "t2_yanks", "t2_freezes", "t2_import_stage1", "t2_concurrency", "t2_persistence"]
+         "t2_plan_random_oracle", "t2_yanks", "t2_freezes", "t2_import_stage1", "t2_export_roundtrip", "t2_concurrency", "t2_persistence"]
 
 if __name__ == "__main__":
     flt = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""

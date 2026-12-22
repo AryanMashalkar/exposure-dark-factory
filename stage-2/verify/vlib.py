@@ -53,7 +53,7 @@ def call(method, path, body=None, token=None, idem=None, raw=None, headers=None,
     call.last_dt = dt
     call.last_raw = txt
     ALL_LAT.append(dt)
-    if (NORM if norm is None else norm):
+    if (NORM if norm is None else norm) and not path.startswith("/_test/export"):
         js = _strip(js)
     return r.status, js
 

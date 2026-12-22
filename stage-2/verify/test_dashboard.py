@@ -26,7 +26,7 @@ def q(tid):
     return '[data-testid="%s"]' % tid
 
 
-def seed(n_adv=10, final_day=120):
+def seed(n_adv=40, final_day=120):
     """8 deployments with odd ids, 4 ecosystems, many exposures in mixed states."""
     ids = ["dep.%d:a_b-c" % i for i in range(1, 9)]
     deps = [{"deployment_id": ids[i], "team_id": "t1" if i % 2 == 0 else "t2", "criticality": 1 + i % 5, "windows": [i % 7, (i + 2) % 7]} for i in range(8)]
@@ -73,9 +73,18 @@ def wait_outcome(page, timeout=8000):
 
 
 def login(page, token):
+    ok = token == OPS
     page.fill(q("dashboard-token"), token)
     page.click(q("dashboard-open"))
-    wait_outcome(page)
+    t0 = time.time()
+    while time.time() - t0 < 8:
+        sv = page.locator(q("summary-day")).count() > 0 and page.locator(q("summary-day")).first.is_visible()
+        ev = page.locator(q("dashboard-error")).count() > 0 and page.locator(q("dashboard-error")).first.is_visible()
+        if ok and sv and not ev:
+            return
+        if not ok and ev and not sv and time.time() - t0 > 0.5:
+            return
+        time.sleep(0.1)
 
 
 def row_ids(page):
@@ -114,7 +123,8 @@ def check_clean(page):
             continue
         m = re.match(r"https?://([^/:]+)(?::\d+)?/", u)
         check(m and m.group(1) == ORIGIN_HOST, "external or unexpected request: %s" % u)
-    check(not page.errs, "console errors: %s" % page.errs[:3])
+    errs = [e for e in page.errs if not re.match(r"Failed to load resource: the server responded with a status of 40[13]", e)]   # deliberate wrong-token probes
+    check(not errs, "console errors: %s" % errs[:3])
 
 
 def no_overflow(page):
@@ -254,7 +264,12 @@ def t_empty(browser):
 def main():
     names = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        import glob
+        exe = os.environ.get("CHROME_BIN") or next(iter(sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell")))[::-1]), None)
+        try:
+            browser = pw.chromium.launch(headless=True)
+        except Exception:
+            browser = pw.chromium.launch(headless=True, executable_path=exe)
         tests = [("t_static", lambda: t_static()), ("t_flow_1440", lambda: t_flow(browser, 1440)), ("t_flow_768", lambda: t_flow(browser, 768)),
                  ("t_empty_state", lambda: t_empty(browser))]
         fails = 0
