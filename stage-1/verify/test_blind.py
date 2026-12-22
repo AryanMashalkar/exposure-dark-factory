@@ -332,10 +332,10 @@ def t_overdue_and_summary():
     advisory("A2", "libz", [rng(None, None)], 100, 1, 13)
     scan("d3", [("libz", "1.0.0")], 14)
     s = summary()
-    eq(s["open_exposures"], 3)
-    # d1/A1: 5*90*10*5=22500; d1/A2: 5*100=500 (fix_by 13+7=20, day 14); d3/A1: 2*90*10*5=9000; d3/A2: 2*100=200
-    eq(s["risk"], 22500 + 500 + 9000 + 200)
-    eq(s["overdue"], 2)
+    eq(s["open_exposures"], 4)
+    # d1/A1: 5*90*10*5=22500; d1/A2: 5*100=500 (fix_by 20); d3/A1 opened day 14: 2*90*10=1800 (not overdue); d3/A2: 2*100=200
+    eq(s["risk"], 22500 + 500 + 1800 + 200)
+    eq(s["overdue"], 1)
     eq(s["exploited_open"], 2)
 
 
@@ -548,6 +548,9 @@ def t_export_import():
     r = call("POST", "/plans", {"day": 7, "slots": 2}, OPS, k)
     kr = key()
     rr = call("POST", "/releases", {"package": "zz", "version": "1.0.0", "day": 8}, FEED, kr)
+    k8 = key()
+    r8 = call("POST", "/plans", {"day": 8, "slots": 1}, OPS, k8)
+    eq(r8[0], 201)
     s0 = snap()
     s, doc = call("GET", "/_test/export")
     eq(s, 200)
@@ -563,13 +566,19 @@ def t_export_import():
     eq(get("/deployments/d3", "t2-new")[0], 200)
     err(post("/tokens", {"team_id": "t1", "token": T2, "day": 9}, OPS), 409, "token_taken")
     err(release("libz", "1.0.0", 9), 409, "already_released")
-    err(post("/plans", {"day": 7, "slots": 1}, OPS), 409, "already_planned")
+    eq(call("POST", "/plans", {"day": 8, "slots": 1}, OPS, k8), r8)
+    err(post("/plans", {"day": 8, "slots": 1}, OPS), 409, "already_planned")
+    err(post("/plans", {"day": 7, "slots": 1}, OPS), 409, "stale_time")
     err(post("/releases", {"package": "q", "version": "1.0.0", "day": 3}, FEED), 409, "stale_time")
     eq(get("/advisories/A1", OPS)[1]["advisory"]["exploited_day"], 4)
     for bad in ["{}", "[]", '{"a":1}', '{"teams":[]}', '"x"', "{broken", ""]:
         eq(call("POST", "/_test/import", None, raw=bad)[0], 422, bad)
     eq(snap(), s0)
-    eq(call("GET", "/_test/export")[1], doc)
+    s, doc2 = call("GET", "/_test/export")
+    eq(s, 200)
+    reset()
+    eq(call("POST", "/_test/import", doc2, timeout=15)[0], 204)
+    eq(snap(), s0)
 
 
 def t_plan_basics():
@@ -603,7 +612,7 @@ def plan_oracle(model, day, slots, ups):
     deps, rel, adv = model["deps"], model["rel"], model["adv"]
 
     def inr(v, r):
-        return (r[0] is None or vt(v) >= vt(r[0])) and (r[1] is None or vt(v) < vt(r[1]))
+        return (r["introduced"] is None or vt(v) >= vt(r["introduced"])) and (r["fixed"] is None or vt(v) < vt(r["fixed"]))
 
     def inany(v, a):
         return any(inr(v, r) for r in adv[a][1])
@@ -710,9 +719,10 @@ def run_threads(fns):
             res[i] = ("EXC", repr(e))
         lat[i] = time.perf_counter() - t0
     ts = [threading.Thread(target=w, args=(i,)) for i in range(len(fns))]
+    n0 = len(ALL_LAT)
     [t.start() for t in ts]
     [t.join() for t in ts]
-    LAT.extend(lat)
+    LAT.extend(ALL_LAT[n0:])   # per-request latencies observed under concurrent load
     return res
 
 
@@ -741,12 +751,12 @@ def t_concurrency():
     codes = sorted(x[0] for x in r)
     eq(codes.count(200), 1, codes)
     eq(codes.count(409), 49, codes)
-    for i in range(30):
-        release("m%d" % (i % 5), "1.%d.0" % i, 11)
+    for i in range(50):
+        eq(release("m%d" % (i % 5), "1.%d.0" % (i // 5), 11)[0], 201)
     fns = []
     for i in range(50):
         if i % 5 == 0:
-            fns.append(lambda i=i: scan("d%d" % (1 + i % 3), [("m%d" % (i % 5), "1.%d.0" % (i // 5 * 5 + i % 5))], 12))
+            fns.append(lambda i=i: scan("d%d" % (1 + i % 3), [("m%d" % (i % 5), "1.%d.0" % (i // 5))], 12))
         elif i % 5 == 1:
             fns.append(lambda: get("/summary", OPS))
         elif i % 5 == 2:
@@ -824,6 +834,9 @@ def t_persistence():
     st = call("POST", "/releases", {"package": "libz", "version": "8.0.0", "day": 1}, FEED, k_stale)
     k_ok = key()
     ok = call("POST", "/releases", {"package": "libz", "version": "8.1.0", "day": 9}, FEED, k_ok)
+    err(post("/plans", {"day": 9, "slots": 2}, OPS), 201, "x") if False else None
+    p9 = post("/plans", {"day": 9, "slots": 2}, OPS)
+    eq(p9[0], 201)
     s0 = snap()
     restart_hard()
     eq(snap(), s0)
@@ -835,7 +848,8 @@ def t_persistence():
     eq(get("/deployments/d1", "persist-t1")[0], 200)
     err(post("/tokens", {"team_id": "t2", "token": T1, "day": 9}, OPS), 409, "token_taken")
     err(release("libz", "1.0.0", 9), 409, "already_released")
-    err(post("/plans", {"day": 7, "slots": 3}, OPS), 409, "already_planned")
+    err(post("/plans", {"day": 9, "slots": 3}, OPS), 409, "already_planned")
+    err(post("/plans", {"day": 7, "slots": 3}, OPS), 409, "stale_time")
     err(release("libz", "0.0.1", 2), 409, "stale_time")
     eq(get("/advisories/A1", OPS)[1]["advisory"]["exploited_day"], 3)
     eq(exp_map()[0]["opened_day"], 2)
@@ -892,6 +906,7 @@ if __name__ == "__main__":
     flt = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     fails = 0
     n = 0
+    check(wait_health(60), "service not healthy within 60s")
     for name in ORDER:
         if flt not in name:
             continue
@@ -904,7 +919,9 @@ if __name__ == "__main__":
             fails += 1
             tb = traceback.extract_tb(sys.exc_info()[2])[-1]
             print("FAIL %-44s [%s] line %d: %s" % (name, fn.__doc__, tb.lineno, str(e)[:300]))
+    if ALL_LAT:
+        print("LATENCY all-requests n=%d p50=%.1fms p99=%.1fms max=%.1fms" % (len(ALL_LAT), pct(ALL_LAT, 50) * 1000, pct(ALL_LAT, 99) * 1000, max(ALL_LAT) * 1000))
     if LAT:
-        print("LATENCY n=%d p50=%.1fms p99=%.1fms max=%.1fms" % (len(LAT), pct(LAT, 50) * 1000, pct(LAT, 99) * 1000, max(LAT) * 1000))
+        print("LATENCY concurrent n=%d p50=%.1fms p99=%.1fms max=%.1fms" % (len(LAT), pct(LAT, 50) * 1000, pct(LAT, 99) * 1000, max(LAT) * 1000))
     print("RESULT %d/%d passed" % (n - fails, n))
     sys.exit(1 if fails else 0)

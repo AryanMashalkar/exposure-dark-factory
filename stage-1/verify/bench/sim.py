@@ -2,13 +2,13 @@
 Usage: TARGET=host:port python3 sim.py [--seeds N] [--days D]
 Loss = sum over days of weight (spec §11) of exposures holding after that day's plan is carried out.
 Compares: service plans vs spec §14 baseline vs a stronger alternative heuristic; checks rules 3/4 on every service plan."""
-import sys, os, random, time
+import sys, os, random, time, zlib
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from vlib import *
 
 
 def inr(v, r):
-    return (r[0] is None or vt(v) >= vt(r[0])) and (r[1] is None or vt(v) < vt(r[1]))
+    return (r["introduced"] is None or vt(v) >= vt(r["introduced"])) and (r["fixed"] is None or vt(v) < vt(r["fixed"]))
 
 
 def holds(adv, v):
@@ -132,7 +132,7 @@ def gen_world(seed, ndeps, npk, nadv, days, slots_rng):
     for i in range(nadv):
         d = r.randint(0, days - 1)
         ev[d].append(("adv", "A%04d" % i, r.choice(pk), r.random(), r.choice([10, 30, 45, 60, 75, 85, 95, 100]), r.randint(0, 5) == 0 and r.randint(d, days - 1)))
-    return deps, pk, ev, r.randint(*slots_rng), r.Random(seed + 1)
+    return deps, pk, ev, r.randint(*slots_rng), random.Random(seed + 1)
 
 
 def run(seed, size, days, mode, svc):
@@ -157,12 +157,12 @@ def run(seed, size, days, mode, svc):
                 m.rel.setdefault(p, []).append(v)
                 if svc:
                     assert release(p, v, day)[0] == 201
-            else:
+            elif e[0] == "adv":
                 _, a, p, _, sev, ex = e
                 vs = sorted(m.rel.get(p, []), key=vt)
                 if not vs:
                     continue
-                rr = random.Random(hash(a) & 0xffff)
+                rr = random.Random(zlib.crc32(a.encode()))
                 lo = rr.randint(0, len(vs) - 1)
                 hi = rr.randint(lo, len(vs))
                 ranges = [{"introduced": vs[lo] if lo else None, "fixed": vs[hi] if hi < len(vs) else None}]

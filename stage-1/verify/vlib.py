@@ -6,6 +6,7 @@ HOST, PORT = BASE.split(":")[0], int(BASE.split(":")[1])
 CONTAINER = os.environ.get("CONTAINER", "")
 FEED, SCAN, OPS = "feed-tok-0", "scan-tok-0", "ops-tok-0"
 T1, T2 = "team-tok-1", "team-tok-2"
+ALL_LAT = []
 _ctr = itertools.count(1)
 _run = str(os.getpid())
 
@@ -39,6 +40,7 @@ def call(method, path, body=None, token=None, idem=None, raw=None, headers=None,
     except Exception:
         js = {"_raw": txt.decode("utf8", "replace")}
     call.last_dt = dt
+    ALL_LAT.append(dt)
     return r.status, js
 
 
