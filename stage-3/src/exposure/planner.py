@@ -28,22 +28,27 @@ left, until a full sweep finds nothing.
 from __future__ import annotations
 
 import heapq
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 from .state import sla_days
 
-NODE_BUDGET = 400        # constraint-search nodes per seed
+NODE_BUDGET = 400         # first attempt per seed; an exhausted search is retried with RETRY_BUDGET
+RETRY_BUDGET = 20000      # nodes per retried seed (with nogood memo)
+RETRY_TOTAL = 20000      # retry nodes per plan; beyond it a seed is counted in ctx.incomplete
 INF = 10 ** 9
+LAST_STATS = {"incomplete": 0, "retry_nodes": 0}   # searches that exhausted the retry budget in the last plan
 
 
 # ---------------------------------------------------------------- classes
 class Cls:
-    __slots__ = ("members", "memberset", "reqs", "advset", "maxkey")
+    __slots__ = ("members", "memberset", "reqs", "rreqs", "advset", "maxkey", "mranks")
 
-    def __init__(self, members, reqs, advset):
+    def __init__(self, members, reqs, rreqs, advset, mranks):
+        self.mranks = mranks            # ranks of the members (ints, ascending)
         self.members = members          # ascending version keys (non-yanked)
         self.memberset = frozenset(members)
-        self.reqs = reqs                # ((pk, lo, hi), ...)
+        self.reqs = reqs                # ((pk, lo, hi), ...) as written
+        self.rreqs = rreqs              # same with bounds as release ranks
         self.advset = advset            # advisory ids containing these versions
         self.maxkey = members[-1]
 
@@ -67,6 +72,28 @@ class PlanIndex:
                     b.add(hi)
                 self.pot.setdefault(pk, set()).add(pk2)
         self._cls = {}
+        self._rank = {}
+        self._rq = {}
+
+    def rank(self, pk):
+        """key -> position among all releases of pk (ranks compare as small ints)."""
+        d = self._rank.get(pk)
+        if d is None:
+            d = {k: i for i, k in enumerate(self.st.releases.get(pk, ()))}
+            self._rank[pk] = d
+        return d
+
+    def rreqs(self, pk, key):
+        c = self._rq.get((pk, key))
+        if c is None:
+            out = []
+            for (pk2, lo, hi) in self.st.req.get((pk, key), ()):
+                rl = self.st.releases.get(pk2, ())
+                out.append((pk2, None if lo is None else bisect_left(rl, lo),
+                            None if hi is None else bisect_left(rl, hi)))
+            c = tuple(out)
+            self._rq[(pk, key)] = c
+        return c
 
     def classes(self, pk):
         c = self._cls.get(pk)
@@ -92,7 +119,8 @@ class PlanIndex:
         for sig, members in groups.items():
             m0 = members[0]
             adv = frozenset(a for a in aids if st.advs[a].contains(m0))
-            out.append(Cls(members, sig[1], adv))
+            rk = self.rank(pk)
+            out.append(Cls(members, sig[1], self.rreqs(pk, m0), adv, [rk[m] for m in members]))
         out.sort(key=lambda c: c.members[0])
         self._cls[pk] = out
         return out
@@ -135,6 +163,10 @@ class Ctx:
         self.hz = {}
         self.openp = {}         # did -> {pk: [aid]}
         self.comp = {}          # did -> {pk: root}
+        self.retry_nodes = 0
+        self.incomplete = 0     # searches that exhausted even the retry budget
+        self.nw = {}            # (did, pk) -> newer() result (costs may be stale; recomputed when applied)
+        self.searches = {}      # did -> Search (valid until the deployment gets an upgrade)
 
     @property
     def remaining(self):
@@ -193,8 +225,11 @@ class Ctx:
         out = []
         planned = self.groups.get(pk)
         plain = pk[0] == "plain"
+        rank = self.ix.rank(pk)
+        rr = rank[rk]
         for c in self.ix.classes(pk):
-            if c.maxkey <= rk:
+            mr = c.mranks
+            if mr[-1] <= rr:
                 continue
             ok = True
             for (pk2, _lo, _hi) in c.reqs:
@@ -203,12 +238,12 @@ class Ctx:
                     break
             if not ok:
                 continue
-            rep = c.members[bisect_right(c.members, rk)]
+            rep = c.members[bisect_right(mr, rr)]
             cost = 1
             if planned and not plain:
-                gs = [g for g in planned if g in c.memberset and g > rk]
+                gs = [g for g in planned if g in c.memberset and rank[g] > rr]
                 if gs:
-                    rep = min(gs)
+                    rep = min(gs, key=rank.__getitem__)
                     cost = 0
             out.append((rep, c, cost))
         return out
@@ -221,8 +256,9 @@ class Ctx:
             if pk[0] != "plain":
                 g = self.groups.get(pk)
                 if g:
-                    rk = R[pk]
-                    if any(x in cls.memberset and x > rk for x in g):
+                    rank = self.ix.rank(pk)
+                    rr = rank[R[pk]]
+                    if any(x in cls.memberset and rank[x] > rr for x in g):
                         continue
             n += 1
         return n
@@ -237,21 +273,35 @@ class Search:
         self.st = ctx.st
         self.did = did
         dep = self.st.deps[did]
+        ix = ctx.ix
+        self.ix = ix
         self.R = dep.pkeys
+        self.Rr = {pk: ix.rank(pk)[k] for pk, k in self.R.items()}
         self.U0 = ctx.U.get(did, {})
-        self.F0 = {pk: (k, self.st.req.get((pk, k), ())) for pk, k in self.U0.items()}
+        self.F0 = {pk: (ix.rank(pk)[k], ix.rreqs(pk, k)) for pk, k in self.U0.items()}
         self.nodes = 0
+        self.budget = NODE_BUDGET
+        self.over = False
+        self.solve = self._solve
+        self.seen = set()
         self._nc = {}
         reqd = set()
-        for x, k in self.R.items():
-            for (y, _lo, _hi) in self.st.req.get((x, k), ()):
-                reqd.add(y)
+        self.rlist = []
+        for x in sorted(self.R):
+            rq = ix.rreqs(x, self.R[x])
+            if rq:
+                self.rlist.append((x, rq))
+                for (y, _lo, _hi) in rq:
+                    reqd.add(y)
         for x, (k, rq) in self.F0.items():
             for (y, _lo, _hi) in rq:
                 reqd.add(y)
         self.reqd = reqd
-        req = self.st.req
-        self.rlist = [(x, rq) for x in sorted(self.R) for rq in (req.get((x, self.R[x]), ()),) if rq]
+        rev = {}
+        for x, rq in self.rlist:
+            for (y, lo, hi) in rq:
+                rev.setdefault(y, []).append((x, lo, hi))
+        self.rev = rev
 
     def newer(self, pk):
         r = self._nc.get(pk)
@@ -261,29 +311,40 @@ class Search:
         return r
 
     def violation(self, A):
-        R = self.R
-        F = dict(self.F0)
-        F.update(A)
-        for x in sorted(F):
+        R = self.Rr
+        F = {**self.F0, **A} if self.F0 else A
+        order = sorted(F) if len(F) > 1 else list(F)
+        for x in order:
             for (y, lo, hi) in F[x][1]:
-                if y not in R:
+                fy = R.get(y)
+                if fy is None:
                     return (x, y, True)
-                fy = F[y][0] if y in F else R[y]
-                if not _in(fy, lo, hi):
+                if y in F:
+                    fy = F[y][0]
+                if (lo is not None and fy < lo) or (hi is not None and fy >= hi):
                     return (x, y, False)
-        if F:
-            for x, rq in self.rlist:
-                if x in F:
-                    continue
-                for (y, lo, hi) in rq:
-                    fy = F.get(y)
-                    if fy is not None and not _in(fy[0], lo, hi):
+        rev = self.rev
+        for y in order:
+            for (x, lo, hi) in rev.get(y, ()):
+                if x not in F:
+                    fy = F[y][0]
+                    if (lo is not None and fy < lo) or (hi is not None and fy >= hi):
                         return (x, y, False)
         return None
 
-    def solve(self, A, frozen, cost, cap):
+    def solve_memo(self, A, frozen, cost, cap):
+        key = (tuple(sorted((x, e[3]) for x, e in A.items())), frozen)
+        if key in self.seen:
+            return None
+        r = self._solve(A, frozen, cost, cap)
+        if r is None and not self.over:
+            self.seen.add(key)             # nogood: this partial assignment cannot be completed
+        return r
+
+    def _solve(self, A, frozen, cost, cap):
         self.nodes += 1
-        if self.nodes > NODE_BUDGET:
+        if self.nodes > self.budget:
+            self.over = True
             return None
         v = self.violation(A)
         if v is None:
@@ -299,7 +360,7 @@ class Search:
                 if cost + cc > cap:
                     continue
                 A2 = dict(A)
-                A2[x] = (rep, c.reqs, c)
+                A2[x] = (self.ix.rank(x)[rep], c.rreqs, c, rep)
                 r = self.solve(A2, frozen, cost + cc, cap)
                 if r is not None:
                     return r
@@ -309,7 +370,7 @@ class Search:
                 if cost + cc > cap:
                     continue
                 A2 = dict(A)
-                A2[y] = (rep, c.reqs, c)
+                A2[y] = (self.ix.rank(y)[rep], c.rreqs, c, rep)
                 r = self.solve(A2, fr, cost + cc, cap)
                 if r is not None:
                     return r
@@ -319,20 +380,36 @@ class Search:
         """Cheapest-found valid bundle seeded with pk->rep, or None."""
         if cc > cap:
             return None
-        seed = (rep, cls.reqs, cls)
+        seed = (self.ix.rank(pk)[rep], cls.rreqs, cls, rep)
         if not cls.reqs and pk not in self.reqd:
             return {pk: seed}, cc          # nothing links this upgrade to another package
-        self.nodes = 0
-        best = self.solve({pk: seed}, frozenset(), cc, cap)
+        best = self._run(pk, seed, cc, cap)
         if best is None:
             return None
         cost = best[1]
         for c in range(cc, cost):
-            self.nodes = 0
-            r = self.solve({pk: seed}, frozenset(), cc, c)
+            r = self._run(pk, seed, cc, c)
             if r is not None:
                 return r
         return best
+
+    def _run(self, pk, seed, cc, cap):
+        for budget in (NODE_BUDGET, RETRY_BUDGET):
+            self.nodes = 0
+            self.budget = budget
+            self.over = False
+            self.solve = self.solve_memo if budget != NODE_BUDGET else self._solve   # memo only on retry
+            self.seen = set()
+            if budget != NODE_BUDGET:
+                if self.ctx.retry_nodes >= RETRY_TOTAL:
+                    break                     # plan-wide cap on retry work (latency guard)
+            r = self.solve({pk: seed}, frozenset(), cc, cap)
+            if budget != NODE_BUDGET:
+                self.ctx.retry_nodes += self.nodes
+            if r is not None or not self.over:
+                return r
+        self.ctx.incomplete += 1
+        return None
 
 
 # ---------------------------------------------------------------- candidates
@@ -341,10 +418,10 @@ class Cand:
 
     def __init__(self, did, A, value, seed):
         self.did = did
-        self.S = {q: (v[0], v[2]) for q, v in A.items()}     # pk -> (rep, cls)
+        self.S = {q: (v[3], v[2]) for q, v in A.items()}     # pk -> (rep, cls)
         self.value = value
         self.seed = seed
-        self.sig = tuple(sorted((q, v[0]) for q, v in A.items()))
+        self.sig = tuple(sorted((q, v[3]) for q, v in A.items()))
         self.alive = True
         self.ver = 0
 
@@ -376,7 +453,7 @@ def _bundle_value(ctx, did, A):
     return total
 
 
-def _gen(ctx, did, pks, cap, limit):
+def _gen(ctx, did, pks, cap, limit, mode="all", total=0):
     """Candidate bundles seeded on the packages `pks` of one deployment."""
     st = ctx.st
     dep = st.deps[did]
@@ -391,13 +468,20 @@ def _gen(ctx, did, pks, cap, limit):
     seen = set()
     search = None
     for pk in sorted(pks):
+        if total and len(out) >= total:
+            break
         aids = openp.get(pk)
         if not aids or pk in U0:
             continue
         aset = set(aids)
         rk = dep.pkeys[pk]
         scored = []
-        for rep, c, cc in ctx.newer(pk, rk, dep.pkeys):
+        nw = ctx.nw.get((did, pk)) if cap >= INF else None
+        if nw is None:
+            nw = ctx.newer(pk, rk, dep.pkeys)
+            if cap >= INF:
+                ctx.nw[(did, pk)] = nw
+        for rep, c, cc in nw:
             if aset <= c.advset:
                 continue                      # closes nothing
             val = 0
@@ -411,21 +495,30 @@ def _gen(ctx, did, pks, cap, limit):
                     a = advs[aid]
                     val -= horizon_weight(crit, a.severity, day + sla_days(a.severity),
                                           a.exploited_day, day, h)
+            if mode == "pos" and val <= 0:
+                continue
+            if mode == "nonpos" and val > 0:
+                continue
             scored.append((-val, rep, c, cc))
         if not scored:
             continue
-        scored.sort(key=lambda t: (t[0], t[1]))
+        rkp = ctx.ix.rank(pk)
+        scored.sort(key=lambda t: (t[0], rkp[t[1]]))
         found = 0
         for _nv, rep, c, cc in scored:
             if cc > cap:
                 continue
             if search is None:
-                search = Search(ctx, did)
+                search = ctx.searches.get(did) if cap >= INF else None
+                if search is None:
+                    search = Search(ctx, did)
+                    if cap >= INF:
+                        ctx.searches[did] = search
             r = search.bundle(pk, rep, c, cc, cap)
             if r is None:
                 continue
             A = r[0]
-            sig = tuple(sorted((q, v[0]) for q, v in A.items()))
+            sig = tuple(sorted((q, v[3]) for q, v in A.items()))
             if sig in seen:
                 continue
             seen.add(sig)
@@ -472,6 +565,10 @@ def plan(st, day: int, slots: int):
         seq[0] += 1
         heapq.heappush(heap, (_prio(c, cost), c.ver, seq[0], c))
 
+    fill = [False]
+    stale = set()
+    parked = set()
+
     def build(did, roots=None):
         comp = ctx.components(did)
         by_root = {}
@@ -481,7 +578,7 @@ def plan(st, day: int, slots: int):
         for r, pks in sorted(by_root.items()):
             for c in live.pop((did, r), ()):
                 c.alive = False
-            cs = _gen(ctx, did, pks, INF, 2)
+            cs = _gen(ctx, did, pks, INF, 1, "all" if fill[0] else "pos", 2 if fill[0] else 0)
             live[(did, r)] = cs
             for c in cs:
                 for q in c.S:
@@ -505,18 +602,47 @@ def plan(st, day: int, slots: int):
                 continue
             cand = c
             break
+        if cand is None and stale:
+            # next round: regenerate the components that changed
+            todo = sorted(stale)
+            stale.clear()
+            before = len(heap)
+            for did, r in todo:
+                build(did, {r})
+            continue
         if cand is None:
             # rule 4 sweep: candidates that no longer fit may have a cheaper bundle
             found = 0
-            for (did, _r), cs in sorted(live.items()):
-                seeds = sorted({c.seed for c in cs if c.alive and ctx.cost(c) > ctx.remaining})
-                if not seeds:
+            if not fill[0]:
+                fill[0] = True              # candidates that do not pay for themselves
+                comps = {}
+                for d in elig:
+                    for pk, r in ctx.components(d).items():
+                        comps.setdefault((d, r), []).append(pk)
+                for (d, r), pks in sorted(comps.items()):
+                    new = _gen(ctx, d, pks, INF, 1, "nonpos", 1)
+                    live[(d, r)] = live.get((d, r), []) + new
+                    for c in new:
+                        for q in c.S:
+                            bypk.setdefault(q, []).append(c)
+                        push(c)
+                        found += 1
+                if found:
                     continue
-                for c in cs:
-                    if c.seed in seeds:
-                        c.alive = False
-                new = _gen(ctx, did, seeds, ctx.remaining, 1)
-                live[(did, _r)] = [c for c in cs if c.alive] + new
+            keys = set(parked)
+            for k, cs in live.items():
+                if any(c.alive and ctx.cost(c) > ctx.remaining for c in cs):
+                    keys.add(k)
+            for (did, _r) in sorted(keys):
+                for c in live.get((did, _r), ()):
+                    c.alive = False
+                pks = [pk for pk, r in ctx.components(did).items() if r == _r]
+                new = _gen(ctx, did, pks, ctx.remaining, 1)
+                live[(did, _r)] = new
+                if new:
+                    parked.discard((did, _r))
+                else:
+                    parked.add((did, _r))
                 for c in new:
                     for q in c.S:
                         bypk.setdefault(q, []).append(c)
@@ -533,9 +659,10 @@ def plan(st, day: int, slots: int):
             rk = st.deps[did].pkeys[pk]
             if pk[0] != "plain":
                 g = ctx.groups.setdefault(pk, set())
-                gs = [x for x in g if x in cls.memberset and x > rk]
+                rkm = ctx.ix.rank(pk)
+                gs = [x for x in g if x in cls.memberset and rkm[x] > rkm[rk]]
                 if gs:
-                    rep = min(gs)
+                    rep = min(gs, key=rkm.__getitem__)
                 else:
                     g.add(rep)
                     ctx.used += 1
@@ -544,13 +671,35 @@ def plan(st, day: int, slots: int):
                 ctx.used += 1
             U[pk] = rep
         ctx.openp.pop(did, None)
+        ctx.searches.pop(did, None)
         comp = ctx.components(did)
-        roots = {comp[pk] for pk in cand.S}
-        build(did, roots)
+        for r in {comp[pk] for pk in cand.S}:
+            for c in live.pop((did, r), ()):
+                c.alive = False
+            stale.add((did, r))
         for pk in newg:
             for c in bypk.get(pk, ()):
                 if c.alive and c.did != did:
                     push(c)
+    # free riders: upgrades into groups the plan already pays for cost no slot
+    gp = set(ctx.groups)
+    if gp:
+        for did in elig:
+            run = st.deps[did].pkeys
+            pks = [pk for pk in run if pk in gp]
+            while pks:
+                ctx.searches.pop(did, None)
+                ctx.openp.pop(did, None)
+                cs = _gen(ctx, did, pks, 0, 1, "pos")
+                if not cs:
+                    break
+                c = min(cs, key=lambda c: (-c.value, c.sig))
+                U = ctx.U.setdefault(did, {})
+                for pk, (rep, _cls) in c.S.items():
+                    U[pk] = rep
+                pks = [pk for pk in pks if pk not in U]
+    LAST_STATS["incomplete"] = ctx.incomplete
+    LAST_STATS["retry_nodes"] = ctx.retry_nodes
     ups = []
     for did in sorted(ctx.U):
         for pk in sorted(ctx.U[did]):

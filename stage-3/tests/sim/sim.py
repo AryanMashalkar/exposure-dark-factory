@@ -250,7 +250,7 @@ def baseline_plan(st, day, slots):
                 S = {pk: k}
                 if cost_of(S) > ctx.remaining:
                     continue
-                if s.violation({pk: (k, st.req.get((pk, k), ()))}) is None:
+                if s.violation({pk: (ctx.ix.rank(pk)[k], ctx.ix.rreqs(pk, k))}) is None:
                     put(did, S)
                     added = True
                     break
@@ -272,7 +272,7 @@ def baseline_plan(st, day, slots):
                 r = s.bundle(pk, rep, c, cc, ctx.remaining)
                 if r is None:
                     continue
-                S = {q: v[0] for q, v in r[0].items()}
+                S = {q: v[3] for q, v in r[0].items()}
                 key = (len(S), sorted((q, v) for q, v in S.items()))
                 if best is None or key < best[0]:
                     best = (key, S)

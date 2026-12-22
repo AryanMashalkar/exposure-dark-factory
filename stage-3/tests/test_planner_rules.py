@@ -19,3 +19,4 @@ def test_rules_hold_on_random_fleets(seed):
             plan = planner.plan(st, day, slots)
             sim.check_rule4(st, day, slots, plan)
             assert plan == planner.plan(st, day, slots)       # deterministic
+    assert planner.LAST_STATS["incomplete"] == 0       # no search exhausted its budget
