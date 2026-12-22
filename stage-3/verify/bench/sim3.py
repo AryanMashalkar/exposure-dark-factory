@@ -253,6 +253,8 @@ def oracle(m, day, slots, ups, maxset=MAXSET):
             REASONS.append((day, "requirements", d, full))
     # rule 4: no valid closing set fits the remaining slots
     for d in m.deps:
+        if len(m.groups(plan)) >= slots:      # rule 4 binds only a plan that takes fewer than `slots` slots
+            break
         if not m.eligible(d, day):
             continue
         sf = m.sets_for(d, plan, slots, day, maxset)
