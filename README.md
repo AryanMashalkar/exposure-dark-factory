@@ -4,6 +4,13 @@
 
 Four Claude Code seats in one Band Desktop room (`exposure-v3`), Architect, Builder, Verifier and Gate, built all four stages from one launch message. Gate accepted 4 of 4 stages with 0 rejections. A second human message resumed the run after a model usage limit reset.
 
+| Result | Value |
+|---|---|
+| Stages accepted by Gate | 4 of 4, 0 rejections |
+| Human messages | 2 (launch, and a resume after a usage limit) |
+| Spend | $31.21 equivalent, as shown by Band Desktop |
+| Rule 3/4 oracle errors | 0 in every stage |
+
 ## How to read this repository
 
 | Path | What it is |

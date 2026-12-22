@@ -32,6 +32,7 @@ human ──one dispatch──▶ Architect ──CONTRACTS.md + full spec──
 2. Create four seats named Architect, Builder, Verifier and Gate with the models and effort above. Give each its file from `mandates/`. Replace the seat handles and local paths written in the mandates with your own.
 3. Start with empty shared memory and an empty result repository.
 4. Send the lead seat one message: build all four stages, one complete folder per stage, workspace path and spec file paths. Each spec is opened only after the previous folder is frozen.
+The seats in this run had the `context-mode` Claude Code plugin enabled, which moves large tool output into searchable sandbox calls.
 5. Read the final report. Nothing else is required from you unless the model quota runs out (see section 5).
 
 ## 3. How bad work is caught
@@ -48,8 +49,11 @@ In Verifier's first full run, 5 tests failed. All 5 were defects in Verifier's o
 ### Catch 2: a stronger number that broke a hard rule (Stage 2)
 Verifier's alternative planner beat the service by leaving slots empty. Builder reproduced that this breaks Rule 4 (a plan may use fewer slots than allowed only when no allowed upgrade would close an open exposure). Architect ruled the alternative invalid as a target. Verifier made its reference compliant and re-ran; the compliant reference does not beat the service.
 
+### Catch 3: the builder's data overrode the contract (Stage 1)
+Builder's benchmark showed that the contract's "newest version" tie-break lost to the baseline, so it chose the oldest newer release. Architect accepted this as Decision D13 in the room (message only; `CONTRACTS.md` was not updated to record it).
+
 ### Review that changed the code (Stage 3)
-Before Stage 3 reached Gate, findings on rule-4 exactness and free-rider upgrades were raised in the room, and the build moved `27b1ce6` → `26aebcd` → `097e817`. "0 rejections" refers to Gate verdicts, not to an absence of review findings.
+Before Stage 3 reached Gate, Verifier reported a rule-4 defect on `27b1ce6`. Builder checked the repro and pushed back because the plan was already full (1 of 1 slot). Verifier confirmed, fixed its oracle and withdrew the defect. Builder still added the missing zero-cost upgrades, Architect ruled they need a net value of 0 or more (REQ-221), and the build moved `27b1ce6` → `26aebcd` → `097e817`. "0 rejections" refers to Gate verdicts, not to an absence of review findings.
 
 ## 4. Results
 
@@ -104,11 +108,11 @@ The margins over the baselines are small. Each stage uses its own simulator, so 
 | Full spec pasted into every handoff | no seat depends on room history | longer messages and more tokens |
 | Verifier writes tests and a benchmark from scratch | catches assumptions the builder made | Verifier can be wrong too (it disclosed bugs in its own suite in all four stages) |
 | One container build or heavy check at a time | stable timing on one machine | less parallelism |
-| Small, cheap Gate that runs the harness only | low cost, one clear authority | Gate did not rerun Verifier's suites or benchmarks |
+| Small, cheap Gate built around the event harness | low cost, one clear authority | Gate did not rerun Verifier's suites after Stage 1, or any benchmark |
 
 ## 7. Known limitations
 
-- **Gate's scope.** Gate ran the event harness and relied on Verifier's numbers. It did not rerun the full Verifier suites or the planner benchmarks.
+- **Gate's scope.** On Stage 1, Gate also reran Verifier's blind suite against a fresh-clone container (25/25, p99 36 ms; Verifier's own run in section 4 measured 41.7 ms). On Stages 2 to 4 it ran the event harness, regression, freeze and hygiene checks and relied on Verifier's full-suite numbers. It did not rerun the planner benchmarks on any stage.
 - **Changed regression expectation.** For Stage 4, Verifier updated one Stage 1 expectation on purpose (REQ-430): a scan 3 days below the highest day is now accepted, so the test sees `unknown_release` instead of `stale_time`.
 - **One Stage 3 flake.** `t3_persistence` failed once ("no health after restart", 60 s) in 1 of 4 full runs. It passed the other 3 full runs and 2 isolated runs. Verifier attributed it to a host hiccup but could not reproduce it.
 - **Dense dependency cycles.** The planner's search for closing sets is budgeted, so it is not proven complete on dense cyclic graphs. Verification found 0 oracle errors but did not probe for a graph that exhausts the cap.
@@ -117,6 +121,16 @@ The margins over the baselines are small. Each stage uses its own simulator, so 
 - **Late scans.** A 200 to a late scan older than the deployment's latest scan shows the deployment as it is now (REQ-431).
 
 ## 8. Evidence map
+
+`room.json` holds 1,719 events: 69 agent and 2 human text messages, 662 tool calls. The commits below show each blind suite landing before the build it tests.
+
+| Stage | Contract | Blind suite (before build) | Final build | Gate-accepted and frozen |
+|---|---|---|---|---|
+| 1 | `860fe3d` | `93c0413` | `ada6063` | `222c820` |
+| 2 | `f30b293` | `f6599bc` | `3620c42` | `74a5dd1` |
+| 3 | `d8e6ead` | `521439e` | `097e817` | `08a6526` |
+| 4 | `fec75ab` | `7bfc0ff` | `4392c99` | `09867ea` |
+
 
 | Rubric criterion | Evidence |
 |---|---|
