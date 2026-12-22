@@ -324,8 +324,8 @@ def t3_via():
     eq(scan("d1", [(W, "lib", "1.0.0")], 6)[0], 200)
     eq(via_of(exp_list(OPS, "?deployment_id=d1&limit=500"), "A-lib"), ["lib"])
     # two ecosystems with the same names are unrelated; via lists names
-    mk(fl, "heron", "lib", "1.0")
-    mk(fl, "heron", "app", "1.0", [req("lib")])
+    mk(fl, "heron", "lib", "1.0", None, 7)
+    mk(fl, "heron", "app", "1.0", [req("lib")], 7)
     eq(advisory("H-lib", "lib", [rng(None, None)], 40, 1, 7, "heron")[0], 201)
     eq(scan("d3", [(W, "app", "1.0.0"), ("heron", "lib", "1.0"), (W, "lib", "1.0.0"), ("heron", "app", "1.0")], 8)[0], 200) if False else None
     eq(scan("d3", [(W, "app", "1.0.0"), (W, "mid", "1.0.0"), (W, "lib", "1.0.0"), ("heron", "lib", "1.0")], 8)[0], 200)
@@ -673,7 +673,7 @@ def t3_as_of_validation():
     "REQ-330 invalid as_of matrix and ordering"
     snaps = run_timeline()
     highest = summary()["day"]
-    bad = ["", "-1", "+1", "01", "00", "1.0", "1.5", "abc", " 1", "1 ", "1e1", "0x1", str(highest + 1), "99999999999", str(2 ** 63), "%2B1", "NaN", "true", "١"]
+    bad = ["", "-1", "+1", "01", "00", "1.0", "1.5", "abc", "%201", "1%20", "1e1", "0x1", str(highest + 1), "99999999999", str(2 ** 63), "%2B1", "NaN", "true", "%D9%A1"]
     for b in bad:
         for path, tok in (("/exposures", OPS), ("/summary", OPS), ("/deployments/d1", OPS)):
             err(get("%s?as_of=%s" % (path, b), tok), 422, "validation_failed")
@@ -961,7 +961,7 @@ def t3_scale():
     ND, NP, NV = 300, 100, 30
     reset([{"deployment_id": "D%03d" % i, "team_id": "t1", "criticality": 1 + i % 5, "windows": [i % 7, (i + 3) % 7]} for i in range(ND)])
     E = "wren"
-    names = ["P%03d" % i for i in range(NP)]
+    names = ["p%03d" % i for i in range(NP)]
     rel = {}
 
     def rv(n):

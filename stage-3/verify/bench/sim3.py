@@ -229,6 +229,9 @@ def plan_alt(m, day, slots, maxset=MAXSET):
     return plan_baseline(m, day, slots, plan, maxset)    # rule-4 fill
 
 
+REASONS = []
+
+
 def oracle(m, day, slots, ups, maxset=MAXSET):
     err = 0
     plan = {}
@@ -238,19 +241,27 @@ def oracle(m, day, slots, ups, maxset=MAXSET):
         if (k in plan or not m.eligible(d, day) or (eco, p) not in m.deps[d]["run"] or v not in m.rel.get((eco, p), [])
                 or not m.usable(eco, p, v) or vo.cmp(eco, v, m.deps[d]["run"][(eco, p)]) <= 0):
             err += 1
+            REASONS.append((day, "rule3-basic", u))
         plan[k] = v
     if len(m.groups(plan)) > slots:
         err += 1
+        REASONS.append((day, "slots", len(m.groups(plan)), slots))
     for d in {k[0] for k in plan}:
         full = {(e, p): v for (x, e, p), v in plan.items() if x == d}
         if not m.valid(d, full):
             err += 1
+            REASONS.append((day, "requirements", d, full))
     # rule 4: no valid closing set fits the remaining slots
     for d in m.deps:
         if not m.eligible(d, day):
             continue
-        if m.sets_for(d, plan, slots, day, maxset):
+        sf = m.sets_for(d, plan, slots, day, maxset)
+        if sf:
             err += 1
+            add0 = sf[0][0]
+            REASONS.append((day, "rule4", d, add0, slots, "plan=%r" % (plan,), "run=%r" % (m.deps[d]["run"],),
+                            "exp=%r" % ([(a, m.adv[a]["ranges"], m.adv[a]["package"]) for (x, a) in m.exp if x == d],),
+                            "reqs=%r" % ({(e, p, v): m.reqs.get((e, p, v)) for (e, p), v in list(m.deps[d]["run"].items()) + list(add0.items())},)))
             break
     return err
 
@@ -415,6 +426,8 @@ def main():
     print("TOTAL baseline=%d alt=%d service=%d" % (sb, sa, ss))
     print("service vs baseline: %.2f%% lower loss (mean per-seed %.2f%%); service vs alt: %.2f%% (positive = alt better); worse-than-baseline seeds=%d; oracle errors=%d" % (
         (sb - ss) / sb * 100, mean_imp, (ss - sa) / max(ss, 1) * 100, sum(1 for r in rows if r[5] > r[3]), allerr))
+    for x in REASONS[:int(os.environ.get("WHY", "0"))]:
+        print("WHY", x)
     if lats:
         lats.sort()
         print("plan latency p50=%.1fms p99=%.1fms max=%.1fms" % (lats[len(lats) // 2] * 1000, lats[int(len(lats) * .99)] * 1000, lats[-1] * 1000))
