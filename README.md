@@ -90,6 +90,17 @@ The margins are small, and the service was worse than the baseline on 1 or 2 of 
 | 3 | 7,208 | 3.5 ms | 38.0 ms | 149.9 ms |
 | 4 | 9,951 | 2.7 ms | 38.1 ms | 440.8 ms |
 
+## Related work
+
+Outside work that supports the same design choices. It is not evidence about this run.
+
+| Source | What it reports | Where this factory does it |
+|---|---|---|
+| [AgentCoder, Huang et al., 2023](https://arxiv.org/abs/2312.13010) | A test-designer agent that writes tests without seeing the code, in a multi-agent setup that outperforms single-agent baselines | Verifier commits its suite before reading the source |
+| [Why Do Multi-Agent LLM Systems Fail?, Cemri et al., 2025](https://arxiv.org/abs/2503.13657) | Task verification is one of three main categories of multi-agent failure | Verifier and Gate are separate seats |
+| [Harness design for long-running apps, Anthropic](https://www.anthropic.com/engineering/harness-design-long-running-apps) | A separate, sceptical evaluator is easier to tune than self-critique | Builder never accepts its own work |
+| [StrongDM's software factory, Simon Willison, 2026](https://simonwillison.net/2026/Feb/7/software-factory/) | Test scenarios kept away from the coding agents, like a holdout set | Builder cannot edit `verify/` |
+
 ## Run it
 
 From a stage folder (stage 4 shown):
