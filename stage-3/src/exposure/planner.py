@@ -497,6 +497,8 @@ def _gen(ctx, did, pks, cap, limit, mode="all", total=0):
                                           a.exploited_day, day, h)
             if mode == "pos" and val <= 0:
                 continue
+            if mode == "ge0" and val < 0:
+                continue
             if mode == "nonpos" and val > 0:
                 continue
             scored.append((-val, rep, c, cc))
@@ -690,7 +692,7 @@ def plan(st, day: int, slots: int):
             while pks:
                 ctx.searches.pop(did, None)
                 ctx.openp.pop(did, None)
-                cs = _gen(ctx, did, pks, 0, 1, "pos")
+                cs = _gen(ctx, did, pks, 0, 1, "ge0")
                 if not cs:
                     break
                 c = min(cs, key=lambda c: (-c.value, c.sig))
