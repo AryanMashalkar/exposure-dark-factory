@@ -43,7 +43,7 @@ All p99 values are well under the 500 ms budget.
 - **Reference alternative:** a group-value heuristic. The version is chosen to maximise weight closed minus weight newly opened. The (package, version) group with the highest summed net value is picked per slot, re-evaluated after each pick. Free riders are added at non-negative net. Slots are filled as rule 4 requires.
 - **Spec-compliance finding on my reference (closed):** my first version of the reference left slots empty when net value was not positive. That breaks rule 4, and the architect ruled it invalid as a target. The numbers below are for the rule-4-compliant reference (0 oracle errors for baseline, reference and service).
 - **Loss, summed over 12 seeds:** baseline 172,013,730; reference alternative 176,002,575; service 170,770,435.
-- **Service vs baseline:** 0.72% lower in aggregate (mean per-seed 1.69% lower). It is better on 11 of 12 seeds and worse on seed 2001, by 0.59%.
+- **Service vs baseline:** 0.72% lower in aggregate (mean per-seed 1.69% lower). It is lower on 10 of 12 seeds, equal on seed 2006, and worse on seed 2001, by 0.59%.
 - **Service vs reference:** the service is 3.06% lower in aggregate. The compliant reference does not beat it.
 - **Oracle errors:** 0, across all service plans.
 
