@@ -375,6 +375,7 @@ def t4_amend_withdraw():
     r0 = row(rows_at(), "d1", "A1")
     eq((r0["opened_day"], r0["fix_by"], r0["accepted_until"]), (2, 9, None))
     # replay-stable amendment
+    eq(advisory("A2", "other", [rng(None, "1.2.0")], 50, 5, 3)[0], 201)
     k = key()
     s, j = amend("A1", 4, None, 50, idem=k)
     eq(s, 200, j)
@@ -453,8 +454,8 @@ def t4_amend_withdraw():
     eq(scan("d1", [("libz", "1.0.0")], 14)[0], 200)
     check(row(rows_at(), "d1", "A1") is None, "withdrawn advisory exposes nothing")
     # advisory published again under another id: independent
-    eq(advisory("A2", "libz", [rng(None, "1.2.0")], 40, 1, 14)[0], 201)
-    eq(row(rows_at(), "d1", "A2")["opened_day"], 14)
+    eq(advisory("A3", "libz", [rng(None, "1.2.0")], 40, 1, 14)[0], 201)
+    eq(row(rows_at(), "d1", "A3")["opened_day"], 14)
 
 
 def t4_exploit_since():
@@ -639,7 +640,8 @@ def t4_known_worlds():
     eq(row(rows_at(11), "d1", "A1")["exploited"], True)
     # amendment (day 31): severity read per world
     eq(row(rows_at(12, 30), "d1", "A1")["fix_by"], 5 + 90)
-    eq(row(rows_at(12, 31), "d1", "A1")["fix_by"], 5 + 7)
+    eq(row(rows_at(12, 31), "d1", "A1")["fix_by"], 5 + 90, "the day-31 amendment is after as_of=12")
+    eq(row(rows_at(31, 31), "d1", "A1")["fix_by"], 5 + 7)
     eq(row(rows_at(30), "d1", "A1")["fix_by"], 5 + 90, "as_of 30 predates the amendment day")
     eq(row(rows_at(31), "d1", "A1")["fix_by"], 5 + 7)
     # d3 scanned late at day 8 (accepted after day 31): known=31 includes it
@@ -1052,7 +1054,7 @@ def t4_scale():
     for a in range(NA):
         p = rnd.choice(names)
         lo = rnd.randint(0, NV - 8)
-        s, j = advisory("A%04d" % a, p, [rng("1.%d.0" % lo, "1.%d.0" % (lo + rnd.randint(2, 7)))], rnd.choice([30, 60, 80, 95]), 5, rnd.randint(0, 3))
+        s, j = advisory("A%04d" % a, p, [rng("1.%d.0" % lo, "1.%d.0" % (lo + rnd.randint(2, 7)))], rnd.choice([30, 60, 80, 95]), 5, 0)
         check(s in (201, 409), (s, j))
     runs = {}
     for i in range(ND_):

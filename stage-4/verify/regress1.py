@@ -124,7 +124,7 @@ def t_check_order():
     err(post("/deployments/nope/scans", {"junk": 1}, SCAN), 404, "not_found")
     err(post("/releases", {"package": "libz", "version": "bad", "day": 2}, FEED), 422, "validation_failed")
     err(post("/releases", {"package": "libz", "version": "1.0.0", "day": 2}, FEED), 409, "stale_time")
-    err(scan("d1", [("libz", "7.7.7")], 2), 409, "stale_time")
+    err(scan("d1", [("libz", "7.7.7")], 2), 409, "unknown_release")  # stage 4 (REQ-430): scans up to 14 days late are accepted into the state step
     eq(post("/plans", {"day": 10, "slots": 1}, OPS)[0], 201)
     err(post("/plans", {"day": 3, "slots": 1}, OPS), 409, "stale_time")
     err(post("/plans", {"day": 10, "slots": 1}, OPS), 409, "already_planned")
