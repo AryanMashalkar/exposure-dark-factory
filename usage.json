@@ -1,0 +1,24 @@
+{
+  "workspace": "/home/aryan_mashalkar/dark-factory",
+  "sessions": 4,
+  "models": {
+    "claude-haiku-5-5": {
+      "input": 118,
+      "cache_write": 243403,
+      "cache_read": 6512552,
+      "output": 20201,
+      "first": "2026-12-22T05:01:43.231Z",
+      "last": "2026-12-22T09:22:57.732Z",
+      "sessions": 1
+    },
+    "claude-sonnet-5-5": {
+      "input": 1200,
+      "cache_write": 2464287,
+      "cache_read": 130402954,
+      "output": 902459,
+      "first": "2026-12-22T04:58:21.209Z",
+      "last": "2026-12-22T09:22:59.265Z",
+      "sessions": 3
+    }
+  }
+}
